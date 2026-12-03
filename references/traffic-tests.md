@@ -2,29 +2,27 @@
 
 各层分别验证不同能力：设备 ping→URMA数据搬运→HIXL建链/注册内存/校验→真实业务KV。按失败层选测试，不要求每次都跑满全套。UDMA设备/EID、Host控制IP、设备数据IP不能混用。
 
-## URMA：先一对卡
+## URMA：A5 UBoE 持续写带宽
 
-先查实际版本帮助。下面是历史 A5 UBoE Host 包装器的10秒 read_bw模板，变量均需绑定到目标卡。启动server并确认就绪后再启动client，两端参数保持一致。
+用户只说“URMA 打流/测带宽”且已确认走 UBoE 时，默认先测一对空闲卡的**单向持续写**。在两端 Host 用本机 `hccn_tool -h -t` 核对选项，用 `dev_info` 核对卡、UDMA 设备、EID index 和 bond 的设备 IPv4。下面是 A5 Host 包装器模板。每端分别设置 `CARD`、`DEVICE`、`EID_IDX`、`SIP`（本端设备 IP）、`DIP`（对端设备 IP）；历史 UBoE 实例为 `udmac0d1e3`、index 0。
+
+在 B 的 Host 上先启动 server：
 
 ```bash
-# server Host；CARD/DEVICE/SIP/DIP 为本端卡、设备、本端与对端设备IP
-hccn_tool -t -urma_perftest -i "$CARD" -d "$DEVICE" \
-  --eid_idx 0 -s 16384 -D 10 -type read_bw --tp_aware \
-  -C 12800 -J 1 -Q 256 -T 4096 -l 256 --hugepage_size 2MB -w \
-  --sip "$SIP" --dip "$DIP"
-
-# client Host；变量改为client视角，SERVER_IP仍指server设备IP
-hccn_tool -t -urma_perftest -i "$CARD" -d "$DEVICE" \
-  --eid_idx 0 -s 16384 -D 10 -type read_bw --tp_aware \
-  -C 12800 -J 1 -Q 256 -T 4096 -l 256 --hugepage_size 2MB -w \
-  --sip "$SIP" --dip "$DIP" -S "$SERVER_IP"
+/usr/local/Ascend/driver/tools/hccn_tool -t -urma_perftest -i "$CARD" -d "$DEVICE" --eid_idx "$EID_IDX" -s 16384 -D 10 -type write_bw --tp_aware -C 12800 -J 1 -Q 256 -T 4096 -l 256 --hugepage_size 2MB -w --sip "$SIP" --dip "$DIP"
 ```
 
-历史包装器要求 `-i/-d` 紧跟 `-urma_perftest`。Device 内直接调用则形如 `urma_perftest read_bw -d ... --uboe ...`，不是Host的 `-type read_bw`；以 Device 版本帮助确认持续时间参数。原生UB的 `--bind_ip`/EID流程须从本版帮助与已核对拓扑构造，不把上述IPv4 UBoE命令换个设备名就运行。
+B 就绪后，在 A 的 Host 上启动 client。此处 `DIP` 是 B 的设备 IP，写方向为 A → B：
 
-read/write、单向/双向（历史 `-B`）、16KiB/1MiB、持续打印（历史 `-y`）与定时（`-D`）分别记录。`iterations=0` 无效；超时、poll jfc失败、零带宽均需看双方首错。控制连接失败先查server是否仍活着和实际命名空间监听；不要先调QoS。
+```bash
+/usr/local/Ascend/driver/tools/hccn_tool -t -urma_perftest -i "$CARD" -d "$DEVICE" --eid_idx "$EID_IDX" -s 16384 -D 10 -type write_bw --tp_aware -C 12800 -J 1 -Q 256 -T 4096 -l 256 --hugepage_size 2MB -w --sip "$SIP" --dip "$DIP" -S "$DIP"
+```
 
-若工具残留，先定位本次进程与资源。`-type reset` 不是无害查询，不能放在循环开头无条件执行。只在影响范围和授权明确后使用本版支持的定向清理。
+- **负载。** 16 KiB/次，持续 10 秒，1 个 Jetty。发送队列深度 4096（`-T`），每批提交 256 个请求（`-l`），每 256 个完成产生一条 CQE（`-Q`），完成队列深度 12800（`-C`）。这组配置用于持续给链路供数。保留 `-w` 的工具内预热；同参数先做一轮预热，再记录正式轮的平均带宽和原始单位。
+- **方向。** 测 B → A 时交换 client/server 并使用各自本地地址，其他参数一致。明确要同时双向时，两端都加 `-B`；报告时按工具输出区分单向和双向合计。明确要读带宽时，两端改 `-type read_bw`，读数据从 server 流向 client。
+- **结果。** 记录两端机器与卡、读写方向、块大小、单双向、预热状态、正式轮平均值及列头单位（Gb/s、GB/s 或 MiB/s）。要判断是否打满，同时看测试窗口两端对应物理成员口的 TX/RX 增量和实际协商速率。1 MiB × 32 次、浅队列、逐条提交的短测可作功能冒烟；仅凭短测低值不能定位链路故障。
+- **冷热差异。** 默认用同样的 URMA 负载预热。如需核对设备升频影响，在空闲测试窗口固定卡对、方向和全部参数，对照空闲起测与算力预热后起测，记录两端 `npu-smi info -t common -i "$CARD"` 的 `Aicore curFreq(MHZ)`、原始带宽单位及预热结束到打流的间隔。现场曾在 Host 加载 `source /usr/local/Ascend/ascend-toolkit/set_env.sh`、`source /usr/local/Ascend/toolbox/set_env.sh` 后运行 `ascend-dmi -p -dur 60`；这是 NPU 功耗压力测试，先通过本版帮助确认影响的设备范围，结束后再测。频率相关性本身不能确定瓶颈。
+- **入口与故障。** Device 内直接调用形如 `urma_perftest write_bw -d ... --uboe ...`，选项以 Device 版本为准。原生 UB 的 EID/绑定方式按实际拓扑选择。初始化失败、超时和零带宽保留两端首错；清理时只处理本次残留进程，`-type reset` 会影响该设备上的其他 perftest。
 
 ## HIXL：版本固定与数据校验
 

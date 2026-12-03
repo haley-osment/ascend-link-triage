@@ -16,6 +16,7 @@ description: 排查昇腾多机 UB、UBoE、HCCL 与 HIXL 通信故障、KV 传�
 
 ## 按症状选择路径
 
+- 用户要求 URMA/UBoE 打流或测带宽时，先用[双端持续写模板](references/traffic-tests.md)测单向稳态写带宽，按需反向或双向；短迭代冒烟结果不能作为链路带宽。
 - 测 HIXL D2rH 在不同 block size 下的双机带宽，由 Agent 在两端直接调用随 skill 安装的 `bash scripts/hixl-d2rh`，默认用[离线包与双端操作说明](references/hixl-d2rh.md)中的 C++ `hixl_comm_bench` 同步写。按请求选择协议，随包入口适用于 UBoE。先在两端运行 `check`，再用单档实测确认设备内核可加载、两端可建链。现场无需另行下载或编译。逐档记录实际字节数、首轮、稳态及写校验状态。若现场不兼容，报告具体缺项；URMA 只能作为另行标注的底层对照。
 
 - 卡不可见、端口 down、邻居不符、某卡普遍失败：读 [硬件与设备入口](references/hardware-device.md)。
